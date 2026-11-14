@@ -1,0 +1,29 @@
+WinSound - Ubuntu 22.04 kurulumu
+================================
+
+1) Bu klasoru (veya WinSound-Ubuntu.zip'i) Ubuntu'ya kopyala ve ac.
+2) Klasorde terminal ac (sag tik > "Terminalde Ac") ve calistir:
+
+     bash install.sh
+
+   Sifren istenecek (paket kurulumu icin). Bitince ekranda adres yazar.
+
+Kurulunca:
+  - PC -> Telefon : iPhone'da Safari ile ekranda yazan adresi ac
+                    (ornek http://192.168.1.50:8765), Baslat'a bas.
+                    Paylas > Ana Ekrana Ekle ile kisayol yapabilirsin.
+  - Telefon -> PC : iPhone Kontrol Merkezi > AirPlay > "Edizin'Bilgisayarı"
+  - Ikisi de bilgisayar acilinca kendiliginden calisir.
+  - Uygulama menusunde "WinSound" ikonuna basinca adres gosterilir.
+
+Komutlar (terminalde):
+  winsound durum            calisiyor mu, adres ne
+  winsound yeniden          yeniden baslat
+  winsound durdur / baslat
+  winsound isim "Yeni Ad"   AirPlay'de gorunen adi degistir
+  winsound log              kayitlari izle (Ctrl+C ile cik)
+
+Kaldirmak icin:  bash uninstall.sh
+
+Not: "winsound" komutu bulunamazsa bir kez oturumu kapatip ac
+     (veya ~/.local/bin/winsound seklinde calistir).

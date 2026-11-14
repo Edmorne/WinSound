@@ -1,0 +1,9 @@
+# Linux betikleri her zaman LF satir sonuyla kalsin
+*.sh   text eol=lf
+*.py   text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.txt  text eol=lf
+*.md   text eol=lf
+*.bat  text eol=crlf
+*.png  binary

@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="WinSound">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0f1115">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.json">
+<title>WinSound</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --fg:#f2f3f5; --mut:#8b90a0; --acc:#2f80ff; --ok:#2ecc71; --warn:#f5a623; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; background:var(--bg); color:var(--fg);
+         font:16px/1.4 -apple-system, system-ui, sans-serif;
+         display:flex; flex-direction:column; align-items:center; justify-content:center;
+         padding:max(24px, env(safe-area-inset-top)) 16px 24px; gap:18px; }
+  h1 { margin:0; font-size:28px; letter-spacing:.5px; }
+  #btn { width:170px; height:170px; border-radius:50%; border:0; color:#fff;
+         background:linear-gradient(180deg,#40aaff,#1652dc);
+         font-size:22px; font-weight:700; box-shadow:0 10px 40px rgba(47,128,255,.4); }
+  #btn.on { background:#2a2e38; box-shadow:none; }
+  #status { color:var(--mut); text-align:center; min-height:1.4em; }
+  #status.ok { color:var(--ok); }
+  #info { color:var(--mut); font-size:13px; font-variant-numeric:tabular-nums; min-height:1.2em; text-align:center; }
+  .card { width:100%; max-width:360px; background:var(--card); border-radius:16px; padding:16px;
+          display:flex; flex-direction:column; gap:12px; }
+  #rec { text-align:center; }
+  #recMain { font-size:20px; font-weight:700; }
+  #recMain b { color:var(--acc); }
+  #recSub { color:var(--mut); font-size:13px; margin-top:4px; }
+  #testBtn { height:48px; border-radius:12px; border:1px solid var(--acc); background:transparent;
+             color:var(--acc); font-size:17px; font-weight:600; }
+  #testBtn:disabled { opacity:.6; }
+  #bar { height:6px; border-radius:3px; background:#2a2e38; overflow:hidden; display:none; }
+  #bar > div { height:100%; width:0; background:var(--acc); transition:width .25s linear; }
+  label { color:var(--mut); display:flex; gap:10px; align-items:center; justify-content:center; }
+  label.dis { opacity:.4; }
+  input[type=range] { width:180px; }
+  input[type=checkbox] { width:22px; height:22px; accent-color:var(--acc); }
+  small { color:var(--mut); text-align:center; max-width:340px; }
+</style>
+</head>
+<body>
+  <h1>WinSound</h1>
+  <button id="btn">Başlat</button>
+  <div id="status">Bilgisayarın sesini dinlemek için Başlat'a bas</div>
+  <div id="info"></div>
+
+  <div class="card">
+    <div id="rec">
+      <div id="recMain">Önerilen tampon: <b>—</b></div>
+      <div id="recSub">Ağına en uygun değeri bulmak için testi çalıştır</div>
+    </div>
+    <div id="bar"><div></div></div>
+    <button id="testBtn">Gecikme testi (15 sn)</button>
+  </div>
+
+  <div class="card">
+    <label><input id="auto" type="checkbox" checked> Otomatik ayar</label>
+    <label id="latLabel">Tampon <input id="lat" type="range" min="10" max="400" step="5" value="80"> <span id="latv">80 ms</span></label>
+  </div>
+  <small>Test, sesin bozulmayacağı en küçük tamponu bulur ve uygular. Ses çıtırdarsa testi tekrar et. Ekran kilitlenirse ses durabilir.</small>
+<script>
+const $ = (id) => document.getElementById(id);
+const btn = $('btn'), statusEl = $('status'), info = $('info');
+const lat = $('lat'), latv = $('latv'), latLabel = $('latLabel'), autoBox = $('auto');
+const testBtn = $('testBtn'), recMain = $('recMain'), recSub = $('recSub'), bar = $('bar');
+
+let ctx = null, node = null, ws = null, running = false, retry = null, infoTimer = null, tuneTimer = null;
+let rate = 48000, channels = 2, connected = false;
+
+// --- Halka tampon: gelen ses buraya birikir, oradan kesintisiz çalınır ---
+const CAP = 48000 * 4;                 // 4 sn
+const ringL = new Float32Array(CAP), ringR = new Float32Array(CAP);
+let w = 0;            // yazılan toplam örnek
+let r = 0;            // okuma konumu (ondalıklı, yeniden örnekleme için)
+let playing = false;  // tampon doldu mu
+let fade = 0;         // 0..1, başlarken çıtırtıyı önlemek için yumuşak giriş
+let targetMs = 80, underruns = 0;
+
+// Otomatik mod
+const AUTO_MAX = 250;
+let autoMode = true, autoMin = 20, autoTarget = 30, emptyAt = 0, lastGlitch = 0;
+
+// Test
+let testing = false, testArr = [], testSamples = 0, testRtt = [], lastRec = null;
+
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+{
+  const s = store.get('sesbomb-buf2'); if (s) lat.value = s;
+  const a = store.get('sesbomb-auto'); if (a !== null) autoBox.checked = a === '1';
+  const t = store.get('sesbomb-autotarget'); if (t) autoTarget = +t;
+  const m = store.get('sesbomb-automin'); if (m) autoMin = +m;
+  const rc = store.get('sesbomb-rec'); if (rc) { try { lastRec = JSON.parse(rc); } catch (e) {} }
+  autoTarget = Math.max(autoMin, Math.min(AUTO_MAX, autoTarget));
+}
+
+function showRec() {
+  if (!lastRec) return;
+  recMain.innerHTML = `Önerilen tampon: <b>${lastRec.rec} ms</b>`;
+  recSub.textContent = `dalgalanma ${lastRec.jit} ms · ping ${lastRec.ping} ms · tahmini toplam ~${lastRec.total} ms`;
+}
+showRec();
+
+function applyMode() {
+  autoMode = autoBox.checked;
+  latLabel.classList.toggle('dis', autoMode); lat.disabled = autoMode;
+  targetMs = autoMode ? autoTarget : +lat.value;
+  latv.textContent = lat.value + ' ms';
+  store.set('sesbomb-buf2', lat.value); store.set('sesbomb-auto', autoMode ? '1' : '0');
+}
+lat.oninput = applyMode;
+autoBox.onchange = async () => { applyMode(); if (running && !testing) { await stop(); await start(); } };
+applyMode();
+
+function setStatus(t, ok) { statusEl.textContent = t; statusEl.className = ok ? 'ok' : ''; }
+function saveAuto() { store.set('sesbomb-autotarget', String(autoTarget)); }
+
+function push(buf) {
+  // Tampon boşaldıktan kısa süre sonra ses geldiyse bu gerçek bir takılmadır
+  // (uzun boşluk = PC'de ses durmuş, takılma sayılmaz)
+  if (emptyAt) {
+    const gap = performance.now() - emptyAt;
+    if (gap < 300) {
+      underruns++;
+      if (autoMode && !testing) { autoTarget = Math.min(AUTO_MAX, autoTarget + 10); targetMs = autoTarget; saveAuto(); }
+      lastGlitch = performance.now();
+    }
+    emptyAt = 0;
+  }
+  const pcm = new Int16Array(buf);
+  const n = (pcm.length / channels) | 0;
+  if (testing) { testArr.push([performance.now(), testSamples]); testSamples += n; }
+  for (let i = 0; i < n; i++) {
+    const k = w % CAP;
+    const a = pcm[i * channels] / 32768;
+    ringL[k] = a;
+    ringR[k] = channels > 1 ? pcm[i * channels + 1] / 32768 : a;
+    w++;
+  }
+  // Çok geride kaldıysa (ör. Wi-Fi takıldı) doğrudan hedefe atla
+  const target = rate * targetMs / 1000;
+  if (w - r > target + rate * 0.1) { r = w - target; }
+}
+
+function onProcess(e) {
+  const outL = e.outputBuffer.getChannelData(0);
+  const outR = e.outputBuffer.getChannelData(1);
+  const N = outL.length;
+  const target = rate * targetMs / 1000;
+  // Gecikme kontrolü: tampon hedeften fazlaysa sesi fark edilmeyecek kadar hızlandır,
+  // azsa hafifçe yavaşlat. Böylece gecikme birikmez.
+  const extraMs = (w - r - target) / rate * 1000;
+  let speed = 1;
+  if (extraMs > 8) speed = 1 + Math.min(0.015, 0.003 + extraMs * 0.0003);
+  else if (extraMs < -targetMs * 0.5) speed = 0.996;
+  const step = (rate / ctx.sampleRate) * speed;
+
+  if (!playing) {
+    if (w - r >= target) { playing = true; fade = 0; }
+    else { outL.fill(0); outR.fill(0); return; }
+  }
+  for (let i = 0; i < N; i++) {
+    if (w - r < 2) {                       // tampon boşaldı
+      for (let j = i; j < N; j++) { outL[j] = 0; outR[j] = 0; }
+      playing = false; emptyAt = performance.now(); return;
+    }
+    const idx = Math.floor(r), f = r - idx;
+    const k0 = idx % CAP, k1 = (idx + 1) % CAP;
+    if (fade < 1) fade = Math.min(1, fade + 1 / 240);
+    outL[i] = (ringL[k0] + (ringL[k1] - ringL[k0]) * f) * fade;
+    outR[i] = (ringR[k0] + (ringR[k1] - ringR[k0]) * f) * fade;
+    r += step;
+  }
+}
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  setStatus('Bağlanıyor…');
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') {
+      const m = JSON.parse(e.data);
+      if ('pong' in m) { testRtt.push(performance.now() - m.pong); return; }
+      rate = m.rate; channels = m.channels;
+      w = 0; r = 0; playing = false; emptyAt = 0; connected = true;
+      setStatus('Bağlandı ● ' + rate / 1000 + ' kHz', true); return;
+    }
+    push(e.data);
+  };
+  ws.onclose = () => {
+    connected = false;
+    if (!running) return;
+    setStatus('Bağlantı koptu, tekrar deneniyor…');
+    retry = setTimeout(connect, 1000);
+  };
+}
+
+async function start() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  const AC = window.AudioContext || window.webkitAudioContext;
+  try { ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
+  // Otomatik modda daha küçük işleme bloğu (~10 ms), elle modda daha güvenli (~21 ms)
+  node = ctx.createScriptProcessor(autoMode ? 512 : 1024, 1, 2);
+  node.onaudioprocess = onProcess;
+  node.connect(ctx.destination);
+  await ctx.resume();
+  running = true; underruns = 0; lastGlitch = performance.now();
+  btn.textContent = 'Durdur'; btn.classList.add('on');
+  connect();
+  infoTimer = setInterval(() => {
+    const ms = Math.max(0, Math.round((w - r) / rate * 1000));
+    info.textContent = `tampon ${ms} ms (hedef ${targetMs}) · çıkış ~${outputMs()} ms · takılma ${underruns}`;
+  }, 500);
+  // 15 sn boyunca takılma olmazsa tamponu biraz küçült (testte bulunan alt sınıra kadar)
+  tuneTimer = setInterval(() => {
+    if (!autoMode || !playing || testing) return;
+    if (performance.now() - lastGlitch > 15000 && autoTarget > autoMin) {
+      autoTarget = Math.max(autoMin, autoTarget - 5); targetMs = autoTarget; saveAuto();
+      lastGlitch = performance.now();
+    }
+  }, 1000);
+}
+
+function outputMs() {
+  if (!ctx || !node) return 0;
+  return Math.round(((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000 + node.bufferSize / ctx.sampleRate * 1000);
+}
+
+async function stop() {
+  running = false; clearTimeout(retry); clearInterval(infoTimer); clearInterval(tuneTimer); info.textContent = '';
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  connected = false;
+  if (node) { node.disconnect(); node = null; }
+  if (ctx) { await ctx.close(); ctx = null; }
+  btn.textContent = 'Başlat'; btn.classList.remove('on'); setStatus('Durduruldu');
+}
+
+btn.onclick = () => { if (!testing) (running ? stop() : start()); };
+
+// ---------- Gecikme testi ----------
+const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+const ceil5 = (x) => Math.ceil(x / 5) * 5;
+
+async function runTest() {
+  const SECS = 15, WARMUP = 1500;
+  testBtn.disabled = true;
+  try {
+    if (!running) await start();
+    for (let i = 0; i < 50 && !connected; i++) await sleep(100);
+    if (!connected) throw new Error('Bilgisayara bağlanılamadı');
+
+    testing = true; testArr = []; testSamples = 0; testRtt = [];
+    ws.send(JSON.stringify({ cmd: 'test', seconds: SECS + WARMUP / 1000 }));
+    bar.style.display = 'block';
+    const bfill = bar.firstElementChild; bfill.style.width = '0';
+    const pinger = setInterval(() => {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ cmd: 'ping', t: performance.now() }));
+    }, 200);
+
+    await sleep(WARMUP);                        // ilk anlardaki dalgalanmayı sayma
+    testArr = []; testSamples = 0; testRtt = [];
+    const t0 = performance.now();
+    while (performance.now() - t0 < SECS * 1000) {
+      const left = Math.ceil(SECS - (performance.now() - t0) / 1000);
+      testBtn.textContent = `Ölçülüyor… ${left} sn`;
+      bfill.style.width = ((performance.now() - t0) / (SECS * 10)) + '%';
+      await sleep(250);
+    }
+    clearInterval(pinger);
+    testing = false;
+    analyze();
+  } catch (e) {
+    testing = false;
+    recSub.textContent = 'Test yapılamadı: ' + e.message;
+  } finally {
+    testing = false;
+    bar.style.display = 'none';
+    testBtn.disabled = false; testBtn.textContent = 'Gecikme testi (15 sn)';
+  }
+}
+
+function analyze() {
+  if (testArr.length < 200) {
+    recSub.textContent = 'Yeterli ses verisi gelmedi. Bilgisayardaki WinSound penceresi açık mı?';
+    return;
+  }
+  // Her paketin "olması gereken" varış anına göre ne kadar geç geldiğini bul.
+  const late = testArr.map(([t, s]) => t - (s / rate) * 1000);
+  const base = Math.min(...late);
+  const jit = late.map((x) => x - base).sort((a, b) => a - b);
+  const jitMax = jit[jit.length - 1];
+  const blockMs = node ? node.bufferSize / ctx.sampleRate * 1000 : 11;
+  // Bozulmasız çalmak için: en kötü gecikme + bir işleme bloğu + küçük pay
+  const rec = Math.max(15, Math.min(AUTO_MAX, ceil5(jitMax + blockMs + 3)));
+  const rtt = testRtt.slice().sort((a, b) => a - b);
+  const ping = rtt.length ? Math.round(rtt[Math.floor(rtt.length / 2)]) : 0;
+  // Tahmini toplam: yakalama (~10) + paket (5) + ağ (ping/2) + tampon + telefon çıkışı
+  const total = Math.round(10 + 5 + ping / 2 + rec + outputMs());
+
+  lastRec = { rec, jit: Math.round(jitMax), ping, total };
+  store.set('sesbomb-rec', JSON.stringify(lastRec));
+  showRec();
+
+  // Uygula
+  autoMin = rec; autoTarget = rec; store.set('sesbomb-automin', String(rec)); saveAuto();
+  lat.value = rec; applyMode();
+  setStatus(`Uygulandı: tampon ${rec} ms`, true);
+}
+
+testBtn.onclick = () => { if (!testing) runTest(); };
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && ctx && ctx.state !== 'running') ctx.resume();
+});
+</script>
+</body>
+</html>
