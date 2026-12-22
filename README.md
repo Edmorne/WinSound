@@ -3,6 +3,7 @@
 Bilgisayar ile iPhone arasında Wi-Fi üzerinden ses aktarımı.
 
 - **PC → Telefon:** Bilgisayarda çalan sesi telefonda dinle. Telefona uygulama kurmak gerekmez; Safari'den açılır, "Ana Ekrana Ekle" ile uygulama gibi kullanılır. Düşük gecikmeli (~0.1 sn) ve içinde gecikme testi var: ağına göre sesin bozulmadığı en küçük tamponu bulup uygular.
+- **Telefon mikrofonu → PC:** iPhone'un mikrofonu bilgisayarda normal bir mikrofon gibi seçilir (Discord, oyun, toplantı).
 - **Telefon → PC:** Bilgisayar, iPhone'un AirPlay listesinde hoparlör olarak görünür.
 
 ## Ubuntu 22.04
@@ -32,10 +33,18 @@ Ses yakalama PulseAudio/PipeWire "monitor" kaynağından, AirPlay alıcısı `sh
 1. Python 3 kur, sonra bu klasörde:
    ```
    python -m venv .venv
-   .venv\Scripts\pip install pyaudiowpatch aiohttp
+   .venv\Scripts\pip install pyaudiowpatch aiohttp cryptography
    ```
 2. `WinSound.bat` ile başlat, telefonda pencerede yazan adresi aç.
 3. AirPlay alıcısı için: `winget install leapbtw.uxplay`
+
+4. Telefon mikrofonu için sanal ses kablosu gerekir: Steam kuruluysa "Steam Streaming Microphone" kendiliğinden kullanılır, yoksa [VB-CABLE](https://vb-audio.com/Cable/) kur.
+
+## Telefon mikrofonu
+
+1. Sayfada **Mikrofonu aç**'a bas; https adresine geçer. Safari ilk seferde güvenlik uyarısı gösterir (sertifikayı bilgisayarın kendisi üretir): **Ayrıntıları Göster → bu web sitesini ziyaret et**.
+2. Tekrar **Mikrofonu aç**'a bas ve mikrofona izin ver.
+3. Bilgisayardaki programda sayfada yazan mikrofonu seç.
 
 ## Telefonda kullanım
 

@@ -39,15 +39,15 @@ fi
 
 echo "==> [1/6] Paketler kuruluyor (sifren istenebilir)..."
 sudo apt-get update
-sudo apt-get install -y python3 python3-aiohttp pulseaudio-utils shairport-sync avahi-daemon libnotify-bin zenity
+sudo apt-get install -y python3 python3-aiohttp python3-cryptography pulseaudio-utils shairport-sync avahi-daemon libnotify-bin zenity
 
 echo "==> [2/6] Dosyalar kopyalaniyor: $DEST"
 mkdir -p "$DEST" "$UNITS" "$BIN" "$HOME/.local/share/applications"
-for f in server.py index.html manifest.json icon-180.png icon-512.png winsound.sh uninstall.sh; do
+for f in server.py webmic.py index.html manifest.json icon-180.png icon-512.png winsound.sh uninstall.sh; do
   cp "$SRC/$f" "$DEST/"
 done
 # Windows'tan kopyalandiysa satir sonlarini duzelt
-sed -i 's/\r$//' "$DEST/server.py" "$DEST/winsound.sh" "$DEST/uninstall.sh" "$DEST/index.html" "$DEST/manifest.json"
+sed -i 's/\r$//' "$DEST/server.py" "$DEST/webmic.py" "$DEST/winsound.sh" "$DEST/uninstall.sh" "$DEST/index.html" "$DEST/manifest.json"
 chmod +x "$DEST/server.py" "$DEST/winsound.sh" "$DEST/uninstall.sh"
 ln -sf "$DEST/winsound.sh" "$BIN/winsound"
 
@@ -107,6 +107,7 @@ update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || tru
 echo "==> [6/6] Guvenlik duvari"
 if command -v ufw >/dev/null && sudo ufw status | grep -q "Status: active"; then
   sudo ufw allow "$PORT"/tcp comment 'WinSound'
+  sudo ufw allow "$((PORT + 100))"/tcp comment 'WinSound mikrofon'
   sudo ufw allow 5353/udp comment 'mDNS (AirPlay bulma)'
   sudo ufw allow 5000/tcp comment 'AirPlay'
   sudo ufw allow 6000:6011/udp comment 'AirPlay ses'

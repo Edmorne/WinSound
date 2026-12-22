@@ -20,6 +20,8 @@ from pathlib import Path
 
 from aiohttp import web, WSMsgType
 
+import webmic
+
 PORT = int(os.environ.get("WINSOUND_PORT", "8765"))
 RATE = 48000
 CHANNELS = 2
@@ -149,11 +151,60 @@ def capture_loop(loop: asyncio.AbstractEventLoop):
         time.sleep(0.5)
 
 
+# ---------- Telefon mikrofonu: PulseAudio sanal mikrofonu ----------
+MIC_SINK, MIC_SOURCE, MIC_LABEL = "winsound_mic", "winsound_mikrofon", "WinSound_Telefon_Mikrofonu"
+
+
+def pactl(*args) -> str:
+    return subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=5, check=True).stdout
+
+
+def make_mic() -> webmic.PhoneMic:
+    """Sanal cikis + ona bagli sanal mikrofon olusturur; programlar mikrofonu listede gorur."""
+    try:
+        old_sink = default_sink()
+        if MIC_SINK not in pactl("list", "short", "sinks"):
+            pactl("load-module", "module-null-sink", f"sink_name={MIC_SINK}",
+                  "rate=48000", "channels=2", "sink_properties=device.description=WinSound_ic_hat")
+        if MIC_SOURCE not in pactl("list", "short", "sources"):
+            pactl("load-module", "module-remap-source", f"master={MIC_SINK}.monitor",
+                  f"source_name={MIC_SOURCE}", f"source_properties=device.description={MIC_LABEL}")
+        if old_sink and old_sink != MIC_SINK and default_sink() == MIC_SINK:
+            pactl("set-default-sink", old_sink)  # ses cikisi sanal aygita kaymasin
+    except (OSError, subprocess.SubprocessError) as e:
+        print("Sanal mikrofon olusturulamadi:", getattr(e, "stderr", None) or e, file=sys.stderr)
+        return webmic.PhoneMic(None, None)
+
+    def open_output():
+        proc = subprocess.Popen(
+            ["pacat", "--playback", f"--device={MIC_SINK}", "--format=s16le", "--rate=48000",
+             "--channels=2", "--latency-msec=20", "--client-name=WinSound", "--stream-name=Telefon mikrofonu"],
+            stdin=subprocess.PIPE, bufsize=0)
+        try:
+            import fcntl
+            fcntl.fcntl(proc.stdin, 1031, 4096)  # F_SETPIPE_SZ: borudaki gecikmeyi ~20 ms'de tut
+        except OSError:
+            pass
+
+        def write(mono):
+            proc.stdin.write(webmic.to_stereo(mono).tobytes())
+
+        def close():
+            proc.kill()
+            proc.wait()
+
+        return write, close
+
+    return webmic.PhoneMic(MIC_LABEL, open_output)
+
+
 async def index(request):
     return web.FileResponse(HERE / "index.html")
 
 
 async def ws_handler(request):
+    if not webmic.same_origin(request):
+        raise web.HTTPForbidden()
     ws = web.WebSocketResponse(heartbeat=10)
     await ws.prepare(request)
     sock = request.transport.get_extra_info("socket") if request.transport else None
@@ -215,6 +266,8 @@ async def main():
     for fname in ("icon-180.png", "icon-512.png", "manifest.json"):
         app.router.add_get(f"/{fname}", lambda r, n=fname: web.FileResponse(HERE / n))
     app.router.add_get("/ws", ws_handler)
+    mic, state = make_mic(), {}
+    webmic.add_routes(app, mic, state, clients, RATE)
 
     print("=" * 52)
     print(" WinSound calisiyor (Ubuntu)")
@@ -228,6 +281,13 @@ async def main():
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
+    if mic.name:
+        try:
+            state["https"] = await webmic.listen(runner, PORT + 100, webmic.ssl_context(lan_ip()), tries=1)
+        except Exception as e:
+            print("HTTPS acilamadi, telefon mikrofonu kapali:", e, file=sys.stderr)
+    if state.get("https"):
+        print(f" Telefon mikrofonu: programlarda \"{mic.name}\" sec")
     await asyncio.Event().wait()
 
 

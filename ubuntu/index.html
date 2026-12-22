@@ -34,6 +34,12 @@
   #recSub { color:var(--mut); font-size:13px; margin-top:4px; }
   #testBtn { height:48px; border-radius:12px; border:1px solid var(--acc); background:transparent;
              color:var(--acc); font-size:17px; font-weight:600; }
+  #micBtn { height:52px; border-radius:12px; border:0; background:var(--acc); color:#fff; font-size:17px; font-weight:600; }
+  #micBtn.on { background:#d63a4a; }
+  #micBtn:disabled { opacity:.5; }
+  #micSub { color:var(--mut); font-size:14px; text-align:center; }
+  #micMeter { height:6px; border-radius:3px; background:#2a2e38; overflow:hidden; display:none; }
+  #micMeter > div { height:100%; width:100%; background:var(--ok); transform:scaleX(0); transform-origin:left; }
   #testBtn:disabled { opacity:.6; }
   #bar { height:6px; border-radius:3px; background:#2a2e38; overflow:hidden; display:none; }
   #bar > div { height:100%; width:0; background:var(--acc); transition:width .25s linear; }
@@ -49,6 +55,13 @@
   <button id="btn">Başlat</button>
   <div id="status">Bilgisayarın sesini dinlemek için Başlat'a bas</div>
   <div id="info"></div>
+
+  <div class="card">
+    <button id="micBtn" disabled>Mikrofonu aç</button>
+    <div id="micMeter"><div></div></div>
+    <div id="micSub">Telefonun mikrofonunu bilgisayarda kullan</div>
+    <label><input id="micClean" type="checkbox" checked> Gürültü ve yankı azaltma</label>
+  </div>
 
   <div class="card">
     <div id="rec">
@@ -181,8 +194,35 @@ function onProcess(e) {
   }
 }
 
+// WebSocket açılamazsa (iOS onaylanmamış sertifikada reddedebilir) düz HTTP akışıyla dinle
+let streamAbort = null;
+async function connectStream() {
+  streamAbort = new AbortController();
+  try {
+    const res = await fetch('/stream', { signal: streamAbort.signal, cache: 'no-store' });
+    rate = +res.headers.get('X-Rate') || 48000; channels = 2;
+    w = 0; r = 0; playing = false; emptyAt = 0; connected = true;
+    setStatus('Bağlandı ● ' + rate / 1000 + ' kHz', true);
+    const rd = res.body.getReader();
+    let rest = new Uint8Array(0);
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      const all = new Uint8Array(rest.length + value.length);
+      all.set(rest); all.set(value, rest.length);
+      const n = all.length - all.length % 4;      // tam stereo örnekler
+      if (n) push(all.slice(0, n).buffer);
+      rest = all.slice(n);
+    }
+  } catch (e) {}
+  connected = false;
+  if (running) { setStatus('Bağlantı koptu, tekrar deneniyor…'); retry = setTimeout(connect, 1000); }
+}
+
 function connect() {
-  ws = new WebSocket(`ws://${location.host}/ws`);
+  let opened = false;
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => { opened = true; };
   ws.binaryType = 'arraybuffer';
   setStatus('Bağlanıyor…');
   ws.onmessage = (e) => {
@@ -198,13 +238,19 @@ function connect() {
   ws.onclose = () => {
     connected = false;
     if (!running) return;
+    if (!opened && location.protocol === 'https:') { ws = null; connectStream(); return; }
     setStatus('Bağlantı koptu, tekrar deneniyor…');
     retry = setTimeout(connect, 1000);
   };
 }
 
+// iOS: mikrofon açıkken "playback" oturumu kaydı engeller
+function setSession() {
+  try { if (navigator.audioSession) navigator.audioSession.type = micOn ? 'play-and-record' : 'playback'; } catch (e) {}
+}
+
 async function start() {
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+  setSession();
   const AC = window.AudioContext || window.webkitAudioContext;
   try { ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
   // Otomatik modda daha küçük işleme bloğu (~10 ms), elle modda daha güvenli (~21 ms)
@@ -237,6 +283,7 @@ function outputMs() {
 async function stop() {
   running = false; clearTimeout(retry); clearInterval(infoTimer); clearInterval(tuneTimer); info.textContent = '';
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (streamAbort) { streamAbort.abort(); streamAbort = null; }
   connected = false;
   if (node) { node.disconnect(); node = null; }
   if (ctx) { await ctx.close(); ctx = null; }
@@ -256,6 +303,8 @@ async function runTest() {
     if (!running) await start();
     for (let i = 0; i < 50 && !connected; i++) await sleep(100);
     if (!connected) throw new Error('Bilgisayara bağlanılamadı');
+
+    if (!ws) throw new Error('testi mikrofonsuz (http) adreste çalıştır');
 
     testing = true; testArr = []; testSamples = 0; testRtt = [];
     ws.send(JSON.stringify({ cmd: 'test', seconds: SECS + WARMUP / 1000 }));
@@ -317,7 +366,118 @@ function analyze() {
 
 testBtn.onclick = () => { if (!testing) runTest(); };
 
+// ---------- Telefon mikrofonu ----------
+const micBtn = $('micBtn'), micSub = $('micSub'), micMeter = $('micMeter'), micClean = $('micClean');
+let micOn = false, micCtx = null, micStream = null, micSend = null, micCfg = {};
+
+fetch('/config').then((x) => x.json()).then((c) => {
+  micCfg = c;
+  if (!c.mic || !c.https) { micSub.textContent = 'Bilgisayarda sanal mikrofon bulunamadı'; return; }
+  micBtn.disabled = false;
+  if (!window.isSecureContext) micSub.textContent = 'İlk açılışta Safari güvenlik uyarısı gösterir: Ayrıntıları Göster → bu web sitesini ziyaret et';
+}).catch(() => { micSub.textContent = 'Bilgisayara ulaşılamadı'; });
+
+// Ses iş parçacığında: 48 kHz'e çevir, 10 ms'lik int16 bloklar halinde gönder
+const MIC_WORKLET = `registerProcessor('mic', class extends AudioWorkletProcessor {
+  constructor() { super(); this.o = new Int16Array(480); this.n = 0; this.pos = 0; this.prev = 0; this.peak = 0; this.step = sampleRate / 48000; }
+  process(inputs) {
+    const x = inputs[0][0]; if (!x) return true;
+    while (this.pos < x.length) {
+      const i = Math.floor(this.pos), f = this.pos - i, a = i ? x[i - 1] : this.prev;
+      const v = Math.max(-1, Math.min(1, a + (x[i] - a) * f));
+      this.peak = Math.max(this.peak, Math.abs(v));
+      this.o[this.n++] = v * 32767;
+      if (this.n === 480) { this.port.postMessage({ pcm: this.o.buffer, peak: this.peak }, [this.o.buffer]); this.o = new Int16Array(480); this.n = 0; this.peak = 0; }
+      this.pos += this.step;
+    }
+    this.pos -= x.length; this.prev = x[x.length - 1];
+    return true;
+  }
+});`;
+
+// Önce WebSocket; açılamazsa küçük POST istekleri
+function micTransport() {
+  const id = Math.random().toString(36).slice(2);
+  let sock = null, post = false, closed = false, pending = [], busy = false;
+  const open = () => {
+    let ok = false;
+    sock = new WebSocket(`wss://${location.host}/mic`);
+    sock.onopen = () => { ok = true; };
+    sock.onclose = (e) => {
+      if (closed) return;
+      if (!ok) { post = true; return; }
+      if (e.code === 1000) { micStop('Mikrofonu başka bir cihaz devraldı'); return; }
+      setTimeout(() => { if (!closed) open(); }, 1000);
+    };
+  };
+  open();
+  const flush = async () => {
+    if (busy || !pending.length) return;
+    busy = true;
+    const body = new Blob(pending); pending = [];
+    try { await fetch('/mic?id=' + id, { method: 'POST', body }); } catch (e) {}
+    busy = false;
+    if (pending.length) flush();
+  };
+  return {
+    send(buf) {
+      if (post) { pending.push(buf); if (pending.length > 20) pending.shift(); flush(); }
+      else if (sock.readyState === 1 && sock.bufferedAmount < 20000) sock.send(buf);
+    },
+    close() { closed = true; if (post) fetch('/mic?id=' + id, { method: 'POST' }).catch(() => {}); else sock.close(); },
+  };
+}
+
+async function micStart() {
+  micBtn.disabled = true;
+  try {
+    micOn = true; setSession();
+    const clean = micClean.checked;
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: clean, noiseSuppression: clean, autoGainControl: clean, channelCount: 1 } });
+    micCtx = new AudioContext({ latencyHint: 'interactive' });
+    const url = URL.createObjectURL(new Blob([MIC_WORKLET], { type: 'text/javascript' }));
+    await micCtx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    const n = new AudioWorkletNode(micCtx, 'mic', { numberOfOutputs: 1 });
+    const fill = micMeter.firstElementChild;
+    let level = 0;
+    micSend = micTransport();
+    n.port.onmessage = (e) => {
+      if (!micSend) return;
+      micSend.send(e.data.pcm);
+      level = Math.max(e.data.peak, level * 0.9);
+      fill.style.transform = `scaleX(${Math.min(1, Math.sqrt(level)).toFixed(3)})`;
+    };
+    micCtx.createMediaStreamSource(micStream).connect(n);
+    n.connect(micCtx.destination);            // çıkışı sessiz; bağlı olmazsa çalışmaz
+    await micCtx.resume();
+    micStream.getTracks()[0].onended = () => micStop('Mikrofon kapandı (telefon kesti)');
+    micBtn.textContent = 'Mikrofonu kapat'; micBtn.classList.add('on'); micMeter.style.display = 'block';
+    micSub.textContent = `Bilgisayardaki programda şu mikrofonu seç: ${micCfg.mic}`;
+  } catch (e) {
+    micStop(e.name === 'NotAllowedError' ? 'Mikrofon izni verilmedi' : 'Mikrofon açılamadı: ' + e.message);
+  }
+  micBtn.disabled = false;
+}
+
+function micStop(msg) {
+  micOn = false;
+  if (micSend) { micSend.close(); micSend = null; }
+  if (micStream) { micStream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); micStream = null; }
+  if (micCtx) { micCtx.close(); micCtx = null; }
+  setSession();
+  micBtn.textContent = 'Mikrofonu aç'; micBtn.classList.remove('on'); micMeter.style.display = 'none';
+  micSub.textContent = msg || 'Mikrofon kapalı';
+}
+
+micBtn.onclick = () => {
+  // Safari mikrofonu yalnızca https sayfada açar
+  if (!window.isSecureContext) { location.href = `https://${location.hostname}:${micCfg.https}/`; return; }
+  if (micOn) micStop(); else micStart();
+};
+micClean.onchange = async () => { if (micOn) { micStop(); await micStart(); } };
+
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && micCtx && micCtx.state !== 'running') micCtx.resume();
   if (!document.hidden && ctx && ctx.state !== 'running') ctx.resume();
 });
 </script>
